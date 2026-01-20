@@ -282,6 +282,22 @@ class GameClient:
             data = msg.get("data")
             self.update_leaderboard(data)
 
+        # --- TAMBAHAN BARU DI SINI ---
+        elif cmd == "RESET_UI":
+            # Bersihkan tampilan soal
+            self.lbl_question.config(text="Menunggu Host memulai game...", fg="#7f8c8d")
+            self.lbl_feedback.config(text="")
+            self.frame_soal.config(bg="white")
+            
+            # Reset Timer & Input
+            self.stop_local_timer()
+            self.lbl_timer.config(text="--")
+            self.entry_answer.delete(0, tk.END)
+            
+            # Reset Skor Saya (Visual saja, data asli nunggu update leaderboard)
+            self.lbl_my_score.config(text="Poin: 0")
+        # -----------------------------
+        
         elif cmd == "GAME_OVER":
             final_data = msg.get("data")
             self.show_podium(final_data) # Panggil fungsi tampilan podium

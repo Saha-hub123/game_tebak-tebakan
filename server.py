@@ -25,7 +25,10 @@ game_state = {
     "current_turn": None,   # Username yg sedang giliran (Mode Estafet)
     "turn_list": [],        # List urutan giliran
     "answered_writers": set(), # <--- TAMBAHAN: Set untuk menyimpan siapa yang sudah jawab
-    "used_question_indices": set() # <--- TAMBAHAN: Untuk melacak soal yang sudah keluar
+    "used_question_indices": set(), # <--- TAMBAHAN: Untuk melacak soal yang sudah keluar
+    # TAMBAHAN BARU UNTUK NAVIGASI:
+    "history": [],        # Menyimpan index soal yang sudah keluar: [0, 5, 2, ...]
+    "history_pointer": -1 # Menunjuk posisi soal saat ini di dalam history
 }
 
 async def send_json(writer, data):
@@ -143,11 +146,20 @@ class ServerGUI:
         lf_game = ttk.LabelFrame(self.frame_left, text="Kontrol Soal", padding=10)
         lf_game.pack(fill="x", padx=5, pady=5)
         
-        self.btn_next = tk.Button(lf_game, text="Soal Selanjutnya (Next)", bg="#2196F3", fg="white", command=self.trigger_next_question)
-        self.btn_next.pack(fill="x", pady=2)
+        # Container untuk tombol Navigasi (Mulai / Next / Prev)
+        self.fr_nav_btns = tk.Frame(lf_game)
+        self.fr_nav_btns.pack(fill="x", pady=2)
+
+        # Tombol MULAI (Awalnya muncul)
+        self.btn_start_game = tk.Button(self.fr_nav_btns, text="▶ MULAI PERMAINAN", bg="#4CAF50", fg="white", font=("Arial", 11, "bold"), command=self.action_start_game)
+        self.btn_start_game.pack(fill="x")
+
+        # Tombol NEXT & PREV (Awalnya disembunyikan)
+        self.btn_prev = tk.Button(self.fr_nav_btns, text="<< Soal Sebelumnya", command=self.trigger_prev_question)
+        self.btn_next = tk.Button(self.fr_nav_btns, text="Soal Selanjutnya >>", bg="#2196F3", fg="white", font=("Arial", 10, "bold"), command=self.trigger_next_question)
         
+        # Tombol Reset & Akhiri (Tetap sama)
         tk.Button(lf_game, text="Reset Skor & Index", bg="orange", command=self.reset_scores).pack(fill="x", pady=2)
-        # TAMBAHAN BARU:
         tk.Button(lf_game, text="🏁 AKHIRI GAME (Tampil Podium)", bg="#9C27B0", fg="white", font=("Arial", 10, "bold"), command=self.finish_game).pack(fill="x", pady=(5, 2))
         tk.Button(lf_game, text="⚙ Atur / Import Soal", command=self.open_question_manager).pack(fill="x", pady=5)
 
@@ -228,32 +240,45 @@ class ServerGUI:
             
         self.lbl_info_game.config(text=status_txt)
 
-    def trigger_next_question(self):
-        if server_loop and self.is_running:
-            # Reset UI Cards
-            for w in clients:
-                clients[w]['last_res'] = ""
-                clients[w]['last_ans'] = "-"
+    # def trigger_next_question(self):
+    #     if server_loop and self.is_running:
+    #         # Reset UI Cards
+    #         for w in clients:
+    #             clients[w]['last_res'] = ""
+    #             clients[w]['last_ans'] = "-"
             
-            # Logic Timer UI
-            use_timer = self.var_timer_active.get()
-            seconds = self.var_timer_seconds.get()
+    #         # Logic Timer UI
+    #         use_timer = self.var_timer_active.get()
+    #         seconds = self.var_timer_seconds.get()
 
-            self.update_all_displays()
-            asyncio.run_coroutine_threadsafe(next_question(use_timer, seconds), server_loop)
+    #         self.update_all_displays()
+    #         asyncio.run_coroutine_threadsafe(next_question(use_timer, seconds), server_loop)
 
     def reset_scores(self):
-        game_state["seq_index"] = 0 # Reset urutan soal juga
+        # Reset variable state
+        game_state["seq_index"] = 0 
+        game_state["history"] = []
+        game_state["history_pointer"] = -1
+        game_state["used_question_indices"] = set()
+        
+        # Reset UI Tombol
+        self.btn_prev.pack_forget()
+        self.btn_next.pack_forget()
+        self.btn_start_game.pack(fill="x")
+        
         for w in clients:
             clients[w]['score'] = 0
             clients[w]['last_ans'] = "-"
             clients[w]['last_res'] = ""
-        # Tambahkan ini:
+            
         self.set_question_display("[Belum ada soal]")
         self.update_all_displays()
+        
         if server_loop:
+            # Kirim perintah RESET_UI ke client agar layar mereka bersih
+            asyncio.run_coroutine_threadsafe(broadcast({"cmd": "RESET_UI"}), server_loop) # <--- BARU
             asyncio.run_coroutine_threadsafe(broadcast({"cmd": "LEADERBOARD", "data": get_leaderboard_data()}), server_loop)
-            asyncio.run_coroutine_threadsafe(broadcast({"cmd": "ANNOUNCEMENT", "msg": "Skor dan Urutan Soal di-reset."}), server_loop)
+            asyncio.run_coroutine_threadsafe(broadcast({"cmd": "ANNOUNCEMENT", "msg": "Game di-reset kembali ke awal."}), server_loop)
 
     def show_context_menu(self, event):
         item = self.tree.identify_row(event.y)
@@ -465,6 +490,40 @@ class ServerGUI:
         """Mengupdate tampilan soal di Dashboard Server"""
         self.lbl_current_soal.config(text=text)
 
+    def action_start_game(self):
+        """Mengubah tombol Mulai menjadi Next/Prev dan memicu soal pertama"""
+        self.btn_start_game.pack_forget() # Sembunyikan tombol Mulai
+        
+        # Tampilkan tombol Prev & Next bersebelahan
+        self.btn_prev.pack(side=tk.LEFT, fill="x", expand=True, padx=(0, 2))
+        self.btn_next.pack(side=tk.LEFT, fill="x", expand=True, padx=(2, 0))
+        
+        # Jalankan soal pertama
+        self.trigger_next_question()
+
+    def trigger_prev_question(self):
+        """Mundur ke soal sebelumnya dalam history"""
+        if server_loop and self.is_running:
+            self._reset_ui_state()
+            use_timer = self.var_timer_active.get()
+            seconds = self.var_timer_seconds.get()
+            asyncio.run_coroutine_threadsafe(navigate_question("PREV", use_timer, seconds), server_loop)
+
+    def trigger_next_question(self):
+        """Maju ke soal berikutnya"""
+        if server_loop and self.is_running:
+            self._reset_ui_state()
+            use_timer = self.var_timer_active.get()
+            seconds = self.var_timer_seconds.get()
+            asyncio.run_coroutine_threadsafe(navigate_question("NEXT", use_timer, seconds), server_loop)
+
+    def _reset_ui_state(self):
+        # Helper untuk reset status jawaban client di UI
+        for w in clients:
+            clients[w]['last_res'] = ""
+            clients[w]['last_ans'] = "-"
+        self.update_all_displays()
+
 # --- 3. ASYNC LOGIC (GAMEPLAY) ---
 
 async def handle_client(reader, writer):
@@ -604,77 +663,101 @@ async def pass_estafet_turn():
         
     await broadcast({"cmd": "ANNOUNCEMENT", "msg": f"Salah! Giliran dilempar ke: {next_user}"})
 
-async def next_question(use_timer, seconds):
+# --- GANTI fungsi async next_question yang lama dengan yang ini ---
+
+async def navigate_question(direction, use_timer, seconds):
     global current_question, timer_task
-    
-    # 1. Ambil daftar indeks soal yang aktif
+
+    # 1. Ambil soal yang aktif saja
     active_indices = [i for i, q in enumerate(questions) if q.get('active', True)]
+    total_soal = len(active_indices)
     
     if not active_indices:
-        messagebox.showwarning("Warning", "Tidak ada soal aktif!")
+        gui.log("[WARNING] Tidak ada soal aktif.")
         return
 
-    # LOGIKA BARU: Pilih Soal
-    selected_index = -1
-    
-    if game_state["order"] == "Random":
-        # Cari soal yang belum pernah keluar
-        available_indices = [i for i in active_indices if i not in game_state["used_question_indices"]]
-        
-        # Jika semua soal sudah keluar, reset history agar bisa dipilih lagi
-        if not available_indices:
-            game_state["used_question_indices"] = set()
-            available_indices = active_indices
-            
-        selected_index = random.choice(available_indices)
-        game_state["used_question_indices"].add(selected_index) # Tandai sebagai sudah keluar
-        
-    else:
-        # Sequential (Berurutan)
-        if game_state["seq_index"] >= len(active_indices): 
-            game_state["seq_index"] = 0 # Loop kembali ke awal
-        
-        # Mapping seq_index ke real index di list questions
-        selected_index = active_indices[game_state["seq_index"]]
-        game_state["seq_index"] += 1
+    # 2. Logika Pointer History
+    ptr = game_state["history_pointer"]
+    hist = game_state["history"]
+    selected_real_index = -1
 
-    soal = questions[selected_index]
+    if direction == "PREV":
+        if ptr > 0:
+            ptr -= 1
+            game_state["history_pointer"] = ptr
+            selected_real_index = hist[ptr]
+        else:
+            return # Mentok di awal
+            
+    elif direction == "NEXT":
+        # Cek apakah kita hanya maju di dalam history (Redo)
+        if ptr < len(hist) - 1:
+            ptr += 1
+            game_state["history_pointer"] = ptr
+            selected_real_index = hist[ptr]
+        else:
+            # --- LOGIKA BARU: Generate Soal BARU & Cek Stok Soal ---
+            
+            # Cek apakah soal sudah habis SEBELUM memilih
+            if game_state["order"] == "Random":
+                if len(game_state["used_question_indices"]) >= total_soal:
+                    messagebox.showinfo("Info", "Semua soal sudah ditampilkan!\nSilakan Reset Game untuk mengulang.")
+                    return # STOP DI SINI
+                
+                # Pilih soal yang belum keluar
+                available = [i for i in active_indices if i not in game_state["used_question_indices"]]
+                selected_real_index = random.choice(available)
+                game_state["used_question_indices"].add(selected_real_index)
+                
+            else:
+                # Sequential
+                if game_state["seq_index"] >= total_soal:
+                    messagebox.showinfo("Info", "Semua soal sudah ditampilkan (Urutan Selesai)!\nSilakan Reset Game.")
+                    return # STOP DI SINI
+                
+                selected_real_index = active_indices[game_state["seq_index"]]
+                game_state["seq_index"] += 1
+            
+            # Simpan ke history
+            game_state["history"].append(selected_real_index)
+            game_state["history_pointer"] += 1
+            ptr = game_state["history_pointer"]
+
+    # 3. Setup Soal
+    soal = questions[selected_real_index]
     current_question = soal
     
-    # --- SETELAH SOAL DIPILIH ---
-    soal = questions[selected_index]
-    current_question = soal
+    # Format Teks Soal (Soal Ke X dari Y)
+    nomor_soal = ptr + 1
+    info_prefix = f"[Soal {nomor_soal}/{total_soal}]"
     
-    # Update Tampilan Soal di Server GUI
-    gui.root.after(0, lambda: gui.set_question_display(soal['q'])) # <--- TAMBAHKAN INI
-    
-    # Reset State Game
+    # Reset State Round
     game_state["round_active"] = True
     game_state["winner_found"] = False
     game_state["answered_writers"] = set()
-    
-    # Setup Mode Estafet (Tentukan Giliran Awal = Top Score)
+
+    # Estafet Setup
     if game_state["mode"].startswith("Estafet"):
         lb = get_leaderboard_data()
-        if lb:
-            game_state["current_turn"] = lb[0]['name']
-        else:
-            game_state["current_turn"] = "..."
-        
-        msg_q = f"[Estafet: {game_state['current_turn']}] {soal['q']}"
+        turn = lb[0]['name'] if lb else "..."
+        game_state["current_turn"] = turn
+        msg_q = f"{info_prefix} [Giliran: {turn}] {soal['q']}"
     else:
-        msg_q = f"[{game_state['mode']}] {soal['q']}"
+        msg_q = f"{info_prefix} {soal['q']}"
 
-    # Kirim Soal + Timer
+    # 4. Update GUI & Broadcast
+    gui.root.after(0, lambda: gui.set_question_display(msg_q))
+    
     timer_val = seconds if use_timer else 0
     await broadcast({
         "cmd": "QUESTION", 
         "q": msg_q, 
         "timer": timer_val
     })
+    
     gui.update_all_displays()
 
-    # Jalankan Timer Server
+    # 5. Timer
     await stop_timer()
     if use_timer:
         timer_task = asyncio.create_task(run_timer(seconds))
