@@ -186,6 +186,18 @@ class ServerGUI:
         
         tk.Label(top_frame, text="DASHBOARD", bg="#333", fg="white", font=("Arial", 16, "bold")).pack(side=tk.TOP, pady=5)
         
+        # --- TAMBAHAN BARU: DISPLAY SOAL ---
+        # Frame khusus untuk soal agar rapi
+        self.frame_q_display = tk.Frame(self.frame_right, bg="#fff3cd", padx=10, pady=10, relief=tk.RIDGE, bd=2)
+        self.frame_q_display.pack(fill="x", padx=10, pady=(10, 0))
+        
+        tk.Label(self.frame_q_display, text="SOAL AKTIF:", font=("Arial", 8, "bold"), bg="#fff3cd", fg="#856404").pack(anchor="w")
+        
+        # Label untuk teks soalnya
+        self.lbl_current_soal = tk.Label(self.frame_q_display, text="[Belum ada soal]", font=("Arial", 14, "bold"), bg="#fff3cd", fg="#333", wraplength=480, justify="center")
+        self.lbl_current_soal.pack(fill="x", pady=5)
+        # -----------------------------------
+
         # Canvas Scrollable
         self.canvas = tk.Canvas(self.frame_right, bg="#e0e0e0")
         self.scrollbar = ttk.Scrollbar(self.frame_right, orient="vertical", command=self.canvas.yview)
@@ -236,6 +248,8 @@ class ServerGUI:
             clients[w]['score'] = 0
             clients[w]['last_ans'] = "-"
             clients[w]['last_res'] = ""
+        # Tambahkan ini:
+        self.set_question_display("[Belum ada soal]")
         self.update_all_displays()
         if server_loop:
             asyncio.run_coroutine_threadsafe(broadcast({"cmd": "LEADERBOARD", "data": get_leaderboard_data()}), server_loop)
@@ -431,6 +445,9 @@ class ServerGUI:
             return
             
         final_data = get_leaderboard_data() # Ambil data skor terakhir
+
+        # Tambahkan ini:
+        self.set_question_display("🏁 PERMAINAN SELESAI 🏁")
         
         # Broadcast command khusus 'GAME_OVER'
         if server_loop:
@@ -443,6 +460,10 @@ class ServerGUI:
         # Opsional: Matikan timer server
         if server_loop:
              asyncio.run_coroutine_threadsafe(stop_timer(), server_loop)
+
+    def set_question_display(self, text):
+        """Mengupdate tampilan soal di Dashboard Server"""
+        self.lbl_current_soal.config(text=text)
 
 # --- 3. ASYNC LOGIC (GAMEPLAY) ---
 
@@ -619,6 +640,13 @@ async def next_question(use_timer, seconds):
 
     soal = questions[selected_index]
     current_question = soal
+    
+    # --- SETELAH SOAL DIPILIH ---
+    soal = questions[selected_index]
+    current_question = soal
+    
+    # Update Tampilan Soal di Server GUI
+    gui.root.after(0, lambda: gui.set_question_display(soal['q'])) # <--- TAMBAHKAN INI
     
     # Reset State Game
     game_state["round_active"] = True
